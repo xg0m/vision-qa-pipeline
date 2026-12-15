@@ -1,1 +1,1 @@
-"""VisionQA Pipeline package."""\n
+"""VisionQA Pipeline package."""
