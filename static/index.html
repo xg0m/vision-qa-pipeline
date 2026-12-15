@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VisionQA Pipeline — Computer Vision Audit Dashboard</title>
+  <style>
+    :root { --bg:#0b1020; --panel:#131a2e; --border:#253154; --text:#e6ecf8; --muted:#93a4c8; --green:#22c55e; --blue:#38bdf8; --red:#ef4444; --amber:#f59e0b; }
+    * { box-sizing:border-box; font-family:Inter,system-ui,-apple-system,sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); padding:24px; }
+    .wrap { max-width:1180px; margin:0 auto; }
+    header { display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid var(--border); padding-bottom:14px; }
+    h1 { margin:0; font-size:22px; letter-spacing:-0.02em; }
+    .sub { color:var(--muted); font-size:13px; margin-top:4px; }
+    .grid { display:grid; grid-template-columns:1.35fr 1fr; gap:18px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; }
+    .card h2 { margin:0 0 12px; font-size:15px; color:#cbd5f5; }
+    canvas { width:100%; background:#070b16; border:1px solid var(--border); border-radius:8px; display:block; }
+    .controls { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
+    button, label.btn { background:#2563eb; color:#fff; border:none; padding:9px 14px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600; }
+    button.secondary { background:#1e293b; border:1px solid var(--border); }
+    input[type="file"] { display:none; }
+    .metrics { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:12px; }
+    .metric { background:#0c1324; border:1px solid var(--border); border-radius:8px; padding:10px; }
+    .metric .k { font-size:11px; color:var(--muted); text-transform:uppercase; }
+    .metric .v { font-size:19px; font-weight:700; margin-top:4px; }
+    .badge { display:inline-block; padding:3px 9px; border-radius:999px; font-size:12px; font-weight:700; }
+    .PASS { background:rgba(34,197,94,.16); color:var(--green); }
+    .WARN { background:rgba(245,158,11,.16); color:var(--amber); }
+    .FAIL { background:rgba(239,68,68,.16); color:var(--red); }
+    pre { background:#080d1a; border:1px solid var(--border); border-radius:8px; padding:12px; font-size:12px; overflow:auto; max-height:260px; color:#bfdbfe; }
+    @media (max-width:900px) { .grid { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>VisionQA Pipeline</h1>
+        <div class="sub">Automated Image Quality Gate &amp; Object-Detection IoU Evaluator</div>
+      </div>
+      <a href="/docs" style="color:#38bdf8;text-decoration:none;font-size:13px;font-weight:600;">OpenAPI Docs →</a>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Bounding Box Visual Inspector (Green = Ground Truth · Blue = Prediction)</h2>
+        <canvas id="canvas" width="640" height="380"></canvas>
+        <div class="controls">
+          <button id="sampleBtn">Run Sample Shelf Evaluation</button>
+          <label class="btn secondary">Upload Image for Quality Audit<input id="fileInput" type="file" accept="image/*" /></label>
+          <button id="refreshBtn" class="secondary">Refresh Aggregate Stats</button>
+        </div>
+        <div class="metrics">
+          <div class="metric"><div class="k">Precision</div><div class="v" id="mPrec">—</div></div>
+          <div class="metric"><div class="k">Recall</div><div class="v" id="mRec">—</div></div>
+          <div class="metric"><div class="k">F1 / Mean IoU</div><div class="v" id="mF1">—</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Latest Audit Output <span id="verdictBadge" class="badge"></span></h2>
+        <pre id="output">Click "Run Sample Shelf Evaluation" or upload a PNG/JPEG image to run quality gates.</pre>
+        <h2 style="margin-top:16px;">Pipeline Summary (/api/v1/stats)</h2>
+        <pre id="stats">Loading...</pre>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const out = document.getElementById("output");
+    const statsEl = document.getElementById("stats");
+    const badge = document.getElementById("verdictBadge");
+
+    function drawSampleScene(gt, preds) {
+      ctx.fillStyle = "#080d1a";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = "#1e293b";
+      for (let y = 120; y <= 340; y += 110) {
+        ctx.beginPath(); ctx.moveTo(20, y); ctx.lineTo(620, y); ctx.stroke();
+      }
+      const drawBox = (b, color, labelPrefix) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1);
+        ctx.fillStyle = color;
+        ctx.font = "12px Inter, sans-serif";
+        ctx.fillText(`${labelPrefix}:${b.label}`, b.x1 + 4, Math.max(14, b.y1 - 5));
+      };
+      gt.forEach(b => drawBox(b, "#22c55e", "GT"));
+      preds.forEach(b => drawBox(b, "#38bdf8", "PR"));
+    }
+
+    async function loadStats() {
+      const res = await fetch("/api/v1/stats");
+      statsEl.textContent = JSON.stringify(await res.json(), null, 2);
+    }
+
+    document.getElementById("sampleBtn").onclick = async () => {
+      const payload = {
+        image_id: "shelf_aisle_04_frame_19",
+        iou_threshold: 0.5,
+        ground_truth: [
+          { label: "bottle_cola", x1: 50, y1: 45, x2: 145, y2: 205 },
+          { label: "box_cereal", x1: 190, y1: 40, x2: 335, y2: 205 },
+          { label: "can_energy", x1: 380, y1: 90, x2: 455, y2: 205 }
+        ],
+        predictions: [
+          { label: "bottle_cola", x1: 54, y1: 48, x2: 142, y2: 202, confidence: 0.96 },
+          { label: "box_cereal", x1: 198, y1: 45, x2: 330, y2: 200, confidence: 0.91 },
+          { label: "can_energy", x1: 500, y1: 90, x2: 575, y2: 205, confidence: 0.62 }
+        ]
+      };
+      drawSampleScene(payload.ground_truth, payload.predictions);
+      const res = await fetch("/api/v1/detections/evaluate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      document.getElementById("mPrec").textContent = (data.precision * 100).toFixed(1) + "%";
+      document.getElementById("mRec").textContent = (data.recall * 100).toFixed(1) + "%";
+      document.getElementById("mF1").textContent = `${data.f1_score} / ${data.mean_iou}`;
+      badge.textContent = data.f1_score >= 0.8 ? "PASS" : "WARN";
+      badge.className = "badge " + badge.textContent;
+      out.textContent = JSON.stringify(data, null, 2);
+      loadStats();
+    };
+
+    document.getElementById("fileInput").onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/v1/quality/analyze", { method: "POST", body: fd });
+      const data = await res.json();
+      badge.textContent = data.verdict || "FAIL";
+      badge.className = "badge " + badge.textContent;
+      out.textContent = JSON.stringify(data, null, 2);
+      loadStats();
+    };
+
+    document.getElementById("refreshBtn").onclick = loadStats;
+    loadStats();
+  </script>
+</body>
+</html>
