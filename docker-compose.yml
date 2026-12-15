@@ -1,0 +1,13 @@
+services:
+  vision-qa:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - VISION_QA_DB_PATH=/data/vision_qa.db
+    volumes:
+      - vision_qa_data:/data
+    restart: unless-stopped
+
+volumes:
+  vision_qa_data:
